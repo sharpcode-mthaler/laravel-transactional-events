@@ -3,6 +3,7 @@
 namespace Neves\Events;
 
 use Illuminate\Contracts\Events\Dispatcher as DispatcherContract;
+use Illuminate\Database\Events\ConnectionEvent;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Database\Events\TransactionRolledBack;
@@ -172,7 +173,7 @@ class TransactionalDispatcher implements DispatcherContract
      *
      * @return void
      */
-    private function onTransactionRollback(): void
+    private function onTransactionRollback($reset = false): void
     {
         if (! $this->isTransactionRunning()) {
             return;
@@ -180,7 +181,7 @@ class TransactionalDispatcher implements DispatcherContract
 
         $rolledBackTransaction = $this->finishTransaction();
 
-        if (! $rolledBackTransaction->hasParent()) {
+        if ($reset || ! $rolledBackTransaction->hasParent()) {
             $this->resetEvents();
 
             return;
@@ -208,7 +209,7 @@ class TransactionalDispatcher implements DispatcherContract
      *
      * @return void
      */
-    private function dispatchPendingEvents(): void
+    public function dispatchPendingEvents(): void
     {
         // Prevent loops on event dispatching. (See #12)
         $events = $this->events;
@@ -219,6 +220,16 @@ class TransactionalDispatcher implements DispatcherContract
             $event = $events[$i];
             $this->dispatcher->dispatch($event['event'], $event['payload']);
         }
+    }
+
+    /**
+     * Get the count of pending events
+     *
+     * @return int
+     */
+    public function getPendingEventsCount(): int
+    {
+        return $this->nextEventIndex;
     }
 
     /**
@@ -254,10 +265,11 @@ class TransactionalDispatcher implements DispatcherContract
      *
      * @return void
      */
-    private function resetEvents(): void
+    public function resetEvents(): void
     {
         $this->events = [];
         $this->nextEventIndex = 0;
+        $this->currentTransaction = null;
     }
 
     /**
@@ -343,8 +355,9 @@ class TransactionalDispatcher implements DispatcherContract
             $this->onTransactionCommit();
         });
 
-        $this->dispatcher->listen(TransactionRolledBack::class, function () {
-            $this->onTransactionRollback();
+        $this->dispatcher->listen(TransactionRolledBack::class, function (ConnectionEvent $event) {
+
+            $this->onTransactionRollback($event->connection?->transactionLevel() === 0);
         });
     }
 }
